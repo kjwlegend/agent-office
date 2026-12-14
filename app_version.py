@@ -1,6 +1,6 @@
 """Public application metadata; update VERSION for each local release."""
 
-VERSION = "0.5.2"
+VERSION = "0.5.3"
 REPOSITORY = "kjwlegend/agent-office"
 REPOSITORY_URL = f"https://github.com/{REPOSITORY}"
 RELEASES_URL = f"{REPOSITORY_URL}/releases"

@@ -67,6 +67,14 @@ Agent Office 以纯只读方式自动发现本机 **Codex、Claude Code、Gemini
 
 *以上预览图均使用虚构项目（Coffee Shop / Orbit Notes）、虚构 Agent 与合成用量数据生成。*
 
+## v0.5.3 主要更新
+
+- **新增 GPT-6.3 计价模型**：在 `pricing.json` 补全 `gpt-6.3-astra`（及 `gpt-6.3` 别名）的 2026 官方标准价、缓存读取/写入与 272K 长上下文分段计价（short `$8 / $0.4 / $10 / $40`；long `$16 / $0.8 / $20 / $60`）。
+- **云端同步稳定性与并发修复**：
+  - 修复 macOS/Windows 环境下因环境变量含 `NO_PROXY` 或 `LOCAL_PROXY` 导致 Python `urllib` 短路忽略系统 HTTP/HTTPS 代理的问题，并支持 `cloud_sync.proxy` 显式覆盖与瞬断/5xx 自动重试；
+  - 为 `usage.sqlite3` 增加 30 秒 `busy_timeout`，并串行化「更新用量」与「立即云同步」后台任务，消除并发写锁冲突与报错截断；
+  - 订阅页「立即云同步」支持 403 令牌失效自动刷新重试、网络抖动轮询恢复以及历史失败状态展示。
+
 ## v0.5.2 主要更新
 
 - **新增 MiniMax 供应商与 MiniMax Code（`~/.minimax`）全链路支持**：

@@ -77,8 +77,9 @@ def write_dashboard_snapshot(path: Path, content: str) -> None:
 def connect_db(path: Path) -> sqlite3.Connection:
     path = path.expanduser()
     ensure_parent(path)
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, timeout=30.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=30000")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.executescript(
@@ -1607,24 +1608,28 @@ def serve_workbench(
     from cloud_sync import list_devices_summary, parse_s3_config, resolve_device_identity
     from subscription_quota import build_subscriptions_report
 
-    def _run_dashboard_subprocess(extra_flags: list[str] | None = None):
-        import subprocess
-        command = [sys.executable, str(APP_DIR / "codex_usage.py")]
+    def _source_flags() -> list[str]:
+        flags: list[str] = []
         if sources is None:
-            command += ["--codex-home", str(args.codex_home.expanduser().resolve())]
+            flags += ["--codex-home", str(args.codex_home.expanduser().resolve())]
         else:
             if getattr(args, "claude_home", None):
-                command += ["--claude-home", str(args.claude_home.expanduser().resolve())]
+                flags += ["--claude-home", str(args.claude_home.expanduser().resolve())]
             if getattr(args, "gemini_home", None):
-                command += ["--gemini-home", str(args.gemini_home.expanduser().resolve())]
+                flags += ["--gemini-home", str(args.gemini_home.expanduser().resolve())]
             if getattr(args, "antigravity_home", None):
-                command += ["--antigravity-home", str(args.antigravity_home.expanduser().resolve())]
+                flags += ["--antigravity-home", str(args.antigravity_home.expanduser().resolve())]
             if getattr(args, "cursor_home", None):
-                command += ["--cursor-home", str(args.cursor_home.expanduser().resolve())]
+                flags += ["--cursor-home", str(args.cursor_home.expanduser().resolve())]
             if getattr(args, "opencode_home", None):
-                command += ["--opencode-home", str(args.opencode_home.expanduser().resolve())]
+                flags += ["--opencode-home", str(args.opencode_home.expanduser().resolve())]
             if getattr(args, "minimax_home", None):
-                command += ["--minimax-home", str(args.minimax_home.expanduser().resolve())]
+                flags += ["--minimax-home", str(args.minimax_home.expanduser().resolve())]
+        return flags
+
+    def _run_dashboard_subprocess(extra_flags: list[str] | None = None):
+        import subprocess
+        command = [sys.executable, str(APP_DIR / "codex_usage.py")] + _source_flags()
         command += [
             "--db", str(args.db.expanduser().resolve()),
             "--config", str(args.config.expanduser().resolve()),
@@ -1648,8 +1653,7 @@ def serve_workbench(
 
     def sync_cloud_job():
         import subprocess
-        command = [
-            sys.executable, str(APP_DIR / "codex_usage.py"),
+        command = [sys.executable, str(APP_DIR / "codex_usage.py")] + _source_flags() + [
             "--db", str(args.db.expanduser().resolve()),
             "--config", str(args.config.expanduser().resolve()),
             "--pricing", str(args.pricing.expanduser().resolve()),
@@ -1657,10 +1661,24 @@ def serve_workbench(
         ]
         result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, cwd=APP_DIR)
+        detail: dict[str, Any] = {}
+        raw_out = result.stdout.strip()
+        if raw_out.startswith("{"):
+            try:
+                parsed = json.loads(raw_out)
+                if isinstance(parsed, dict):
+                    detail = parsed
+            except json.JSONDecodeError:
+                detail = {}
         if result.returncode:
-            lines = (result.stderr or result.stdout).strip().splitlines()
-            raise RuntimeError(lines[-1] if lines else "云端同步失败")
-        detail = json.loads(result.stdout) if result.stdout.strip().startswith("{") else {}
+            pulled_errs = (detail.get("pulled") or {}).get("errors") or []
+            stderr_lines = [line.strip() for line in result.stderr.splitlines() if line.strip()]
+            if pulled_errs:
+                raise RuntimeError("部分远端设备同步失败：" + "; ".join(str(e) for e in pulled_errs[:2]))
+            if stderr_lines:
+                raise RuntimeError(stderr_lines[-1])
+            reason = str(detail.get("reason") or "").strip()
+            raise RuntimeError(reason or "云端同步失败")
         # Regenerate HTML snapshot with newly pulled remote buckets (skip redundant cloud sync).
         _run_dashboard_subprocess(["--no-scan", "--no-cloud-sync"])
         return detail

@@ -71,6 +71,7 @@ class WorkspaceServer(ThreadingHTTPServer):
         self.sync_cloud = sync_cloud
         self.sync_lock = threading.Lock()
         self.sync_job = {"status": "idle", "revision": 0}
+        self.job_exec_lock = threading.Lock()
         self.subscriptions_provider = subscriptions_provider
         self.release_checker = ReleaseChecker()
 
@@ -116,7 +117,8 @@ class WorkspaceServer(ThreadingHTTPServer):
 
         def run_sync():
             try:
-                detail = self.sync_cloud()
+                with self.job_exec_lock:
+                    detail = self.sync_cloud()
             except Exception as exc:
                 result = {"status": "failed", "error": str(exc)[:240]}
             else:
@@ -138,7 +140,8 @@ class WorkspaceServer(ThreadingHTTPServer):
             job = dict(self.usage_job)
         def update():
             try:
-                self.refresh_usage()
+                with self.job_exec_lock:
+                    self.refresh_usage()
             except Exception as exc:
                 result = {"status": "failed", "error": str(exc)[:240]}
             else:

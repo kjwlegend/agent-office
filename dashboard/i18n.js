@@ -304,7 +304,7 @@
     '多设备云端聚合':'Multi-device cloud aggregation',
     '通过 S3 兼容存储（Cloudflare R2 / 阿里云 OSS）同步各设备小时级统计与额度快照':'Sync hourly device rollups and quota snapshots via S3-compatible storage (Cloudflare R2 / Aliyun OSS)',
     '未启用':'Disabled','配置不完整':'Incomplete config','立即云同步':'Sync now','正在同步云端…':'Syncing cloud…',
-    '正在与云端 S3/R2/OSS 同步多设备数据…':'Syncing multi-device rollups with S3/R2/OSS…','云端同步失败：':'Cloud sync failed: ','云端同步失败':'Cloud sync failed',
+    '正在与云端 S3/R2/OSS 同步多设备数据…':'Syncing multi-device rollups with S3/R2/OSS…','云端同步失败：':'Cloud sync failed: ','上次云端同步失败：':'Last cloud sync failed: ','暂时无法确认云端同步状态，正在重试连接…':'Unable to confirm cloud sync status; retrying connection…','云端同步失败':'Cloud sync failed',
     '配置 Cloudflare R2 / 阿里云 OSS 与自定义订阅':'Configure Cloudflare R2 / Aliyun OSS & custom subscriptions',
     '阿里云 OSS':'Aliyun OSS','S3 兼容存储':'S3-compatible storage','单机模式（可配置 R2 / OSS）':'Single-device mode (R2 / OSS ready)',
     '监控中的订阅':'Monitored subscriptions','自动读取 Codex 日志 · 支持自定义套餐':'Auto-read Codex logs · Custom plans supported',

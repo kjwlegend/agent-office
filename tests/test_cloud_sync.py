@@ -294,6 +294,74 @@ class CloudSyncTests(unittest.TestCase):
         dev_summary = cloud_sync.list_devices_summary(conn_b, cfg_b, db_b)
         self.assertEqual(dev_summary["device_count"], 2)
 
+    def test_resolve_http_proxies_inherits_system_proxy_when_env_only_has_no_proxy(self):
+        from unittest import mock
+
+        with (
+            mock.patch.object(
+                cloud_sync.urllib.request,
+                "getproxies_environment",
+                return_value={"local": "http://127.0.0.1:10808", "no": "127.0.0.1,localhost"},
+            ),
+            mock.patch.object(
+                cloud_sync.urllib.request,
+                "getproxies_macosx_sysconf",
+                return_value={"http": "http://127.0.0.1:10808", "https": "http://127.0.0.1:10808"},
+                create=True,
+            ),
+            mock.patch.object(cloud_sync.urllib.request, "proxy_bypass", return_value=False),
+        ):
+            proxies = cloud_sync.resolve_http_proxies("https://acct.r2.cloudflarestorage.com")
+            self.assertEqual(proxies, {"http": "http://127.0.0.1:10808", "https": "http://127.0.0.1:10808"})
+            # Loopback always bypasses proxy.
+            self.assertEqual(cloud_sync.resolve_http_proxies("http://127.0.0.1:8766"), {})
+            # Explicit direct disables proxy.
+            self.assertEqual(cloud_sync.resolve_http_proxies("https://acct.r2.cloudflarestorage.com", "direct"), {})
+
+    def test_s3_client_retries_transient_503_before_succeeding(self):
+        attempts = {"count": 0}
+
+        class FlakyHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_GET(self):
+                attempts["count"] += 1
+                if attempts["count"] < 2:
+                    self.send_response(503)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                xml = (
+                    b'<?xml version="1.0" encoding="UTF-8"?>'
+                    b'<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+                    b"<IsTruncated>false</IsTruncated></ListBucketResult>"
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "application/xml")
+                self.send_header("Content-Length", str(len(xml)))
+                self.end_headers()
+                self.wfile.write(xml)
+
+        server = HTTPServer(("127.0.0.1", 0), FlakyHandler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        cfg = cloud_sync.S3Config(
+            enabled=True,
+            provider="s3",
+            bucket="retry-test",
+            endpoint=f"http://127.0.0.1:{server.server_port}",
+            access_key_id="ak",
+            secret_access_key="sk",
+            retry_attempts=3,
+            retry_backoff_seconds=0.0,
+        )
+        probe = cloud_sync.S3Client(cfg).test_connection()
+        self.assertTrue(probe["ok"])
+        self.assertEqual(attempts["count"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

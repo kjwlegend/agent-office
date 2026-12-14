@@ -433,9 +433,10 @@
   const isLiveServer = ['http:','https:'].includes(location.protocol) && ['127.0.0.1','localhost'].includes(location.hostname);
   async function pollCloudSync() {
     if (!isLiveServer) return;
+    clearTimeout(cloudSyncTimer);
     try {
       const res = await fetch('/api/cloud-sync', {cache:'no-store', signal:AbortSignal.timeout(10000)});
-      if (!res.ok) return;
+      if (!res.ok) throw Error('HTTP ' + res.status);
       const job = await res.json();
       cloudSyncToken = job.edit_token || '';
       const btn = $('trigger-cloud-sync');
@@ -453,6 +454,7 @@
         cloudSyncIsError = true;
         cloudSyncMsg = ui('云端同步失败：') + (job.error || '');
         updateCloudSyncBanner();
+        return;
       }
       if (job.status === 'running') {
         cloudSyncPending = true;
@@ -461,8 +463,19 @@
         cloudSyncMsg = ui('正在与云端 S3/R2/OSS 同步多设备数据…');
         updateCloudSyncBanner();
         cloudSyncTimer = setTimeout(pollCloudSync, 1500);
+      } else if (!cloudSyncPending && job.status === 'failed' && job.error) {
+        cloudSyncIsError = true;
+        cloudSyncMsg = ui('上次云端同步失败：') + job.error;
+        updateCloudSyncBanner();
       }
-    } catch (_) {}
+    } catch (_) {
+      if (cloudSyncPending) {
+        cloudSyncIsError = true;
+        cloudSyncMsg = ui('暂时无法确认云端同步状态，正在重试连接…');
+        updateCloudSyncBanner();
+        cloudSyncTimer = setTimeout(pollCloudSync, 2500);
+      }
+    }
   }
   function updateCloudSyncBanner() {
     const box = $('cloud-sync-feedback');
@@ -953,7 +966,20 @@
       cloudSyncPending = true; cloudSyncIsError = false; cloudSyncMsg = ui('正在与云端 S3/R2/OSS 同步多设备数据…');
       updateCloudSyncBanner();
       try {
-        const res = await fetch('/api/cloud-sync', {method:'POST', headers:{'Content-Type':'application/json','X-Workspace-Token':cloudSyncToken}, body:'{}', signal:AbortSignal.timeout(15000)});
+        const postSync = () => fetch('/api/cloud-sync', {method:'POST', headers:{'Content-Type':'application/json','X-Workspace-Token':cloudSyncToken}, body:'{}', signal:AbortSignal.timeout(15000)});
+        if (!cloudSyncToken) {
+          const initRes = await fetch('/api/cloud-sync', {cache:'no-store', signal:AbortSignal.timeout(10000)});
+          if (initRes.ok) { const initJob = await initRes.json(); cloudSyncToken = initJob.edit_token || ''; }
+        }
+        let res = await postSync();
+        if (res.status === 403) {
+          const refreshRes = await fetch('/api/cloud-sync', {cache:'no-store', signal:AbortSignal.timeout(10000)});
+          if (refreshRes.ok) {
+            const refreshed = await refreshRes.json();
+            cloudSyncToken = refreshed.edit_token || '';
+            res = await postSync();
+          }
+        }
         const job = await res.json();
         if (!res.ok) throw Error(job.error || ui('云端同步失败'));
         cloudSyncRevision = job.revision;
@@ -965,6 +991,9 @@
       }
     });
   }
+  window.addEventListener('focus', () => {
+    if (isLiveServer && state.page === 'subscriptions' && !cloudSyncPending) pollCloudSync();
+  });
   setInterval(() => {
     if (!document.hidden && (state.page === 'subscriptions' || state.page === 'overview')) {
       if (state.page === 'subscriptions') renderSubscriptions();

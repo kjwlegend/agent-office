@@ -225,6 +225,8 @@ class UsageTests(unittest.TestCase):
         pricing = codex_usage.load_json(Path(__file__).parents[1] / "pricing.json")
         book = codex_usage.PriceBook(pricing)
         cases = [
+            ("gpt-6.3-astra", 100_000, 50_000, 10_000, "short", (50_000 * 8.0 + 50_000 * 0.4 + 10_000 * 40.0) / 1_000_000),
+            ("gpt-6.3-astra", 300_000, 100_000, 10_000, "long", (200_000 * 16.0 + 100_000 * 0.8 + 10_000 * 60.0) / 1_000_000),
             ("gpt-6.2-sol", 100_000, 80_000, 10_000, "short", (20_000 * 2.0 + 80_000 * 0.1 + 10_000 * 10.0) / 1_000_000),
             ("gpt-6.2-astra", 100_000, 50_000, 10_000, "short", (50_000 * 8.0 + 50_000 * 0.4 + 10_000 * 40.0) / 1_000_000),
             ("gpt-6.2-astra", 300_000, 100_000, 10_000, "long", (200_000 * 16.0 + 100_000 * 0.8 + 10_000 * 60.0) / 1_000_000),
@@ -239,6 +241,21 @@ class UsageTests(unittest.TestCase):
                 self.assertEqual(price["resolved_model"], model)
                 self.assertEqual(price["pricing_tier"], tier)
                 self.assertAlmostEqual(price["cost"], expected)
+        # Bare gpt-6.3 resolves to gpt-6.3-astra and separates cache-write pricing.
+        alias_price = book.cost({
+            "model": "gpt-6.3",
+            "input_tokens": 100_000,
+            "cached_input_tokens": 50_000,
+            "cache_write_input_tokens": 10_000,
+            "output_tokens": 10_000,
+        })
+        self.assertTrue(alias_price["known"])
+        self.assertEqual(alias_price["resolved_model"], "gpt-6.3-astra")
+        self.assertEqual(alias_price["pricing_tier"], "short")
+        self.assertAlmostEqual(
+            alias_price["cost"],
+            (40_000 * 8.0 + 50_000 * 0.4 + 10_000 * 10.0 + 10_000 * 40.0) / 1_000_000,
+        )
 
     def test_csv_report_format_is_not_available(self):
         with contextlib.redirect_stderr(io.StringIO()):

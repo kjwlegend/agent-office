@@ -67,6 +67,14 @@ Refined through three full layout and aesthetic iterations, all six pages (Overv
 
 *All preview screenshots use fictional projects (Coffee Shop / Orbit Notes), invented agents, and synthetic usage data.*
 
+## What's New in v0.5.3
+
+- **GPT-6.3 Pricing Model:** added official 2026 pricing for `gpt-6.3-astra` (and `gpt-6.3` alias) including standard, cached input, cache write, and 272K long-context tiers (short `$8 / $0.4 / $10 / $40`; long `$16 / $0.8 / $20 / $60`).
+- **Cloud Sync Reliability & Concurrency Fixes:**
+  - Fixed Python `urllib` bypassing macOS/Windows system HTTP(S) proxies whenever shell environments set `NO_PROXY` or custom `*_PROXY` variables (e.g. `LOCAL_PROXY`) without `HTTP_PROXY`/`HTTPS_PROXY`, plus added optional `cloud_sync.proxy` override and automatic retries for transient network/TLS/5xx failures;
+  - Added a 30s SQLite `busy_timeout` and serialized background `Refresh Usage` and `Sync Now` jobs to prevent `database is locked` collisions and malformed error parsing;
+  - Hardened the Subscriptions **Sync Now** UI to auto-refresh stale CSRF tokens on `403`, recover from transient poll errors, and surface prior failed sync status.
+
 ## What's New in v0.5.2
 
 - **MiniMax Provider & MiniMax Code (`~/.minimax`) Full Support:**

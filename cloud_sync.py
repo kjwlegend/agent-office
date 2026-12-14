@@ -10,6 +10,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import platform
@@ -178,6 +179,9 @@ class S3Config:
     account_id: str = ""
     auto_sync_on_refresh: bool = True
     timeout_seconds: int = 20
+    proxy: str = ""
+    retry_attempts: int = 3
+    retry_backoff_seconds: float = 0.6
 
     @property
     def is_configured(self) -> bool:
@@ -282,6 +286,11 @@ def parse_s3_config(config: dict[str, Any]) -> S3Config:
         timeout = max(5, min(120, int(raw.get("timeout_seconds", 20))))
     except (TypeError, ValueError):
         timeout = 20
+    proxy = str(raw.get("proxy") or os.environ.get("CODEX_OFFICE_S3_PROXY", "")).strip()
+    try:
+        retry_attempts = max(1, min(5, int(raw.get("retry_attempts", 3))))
+    except (TypeError, ValueError):
+        retry_attempts = 3
 
     return S3Config(
         enabled=enabled,
@@ -298,7 +307,61 @@ def parse_s3_config(config: dict[str, Any]) -> S3Config:
         account_id=account_id,
         auto_sync_on_refresh=bool(raw.get("auto_sync_on_refresh", True)),
         timeout_seconds=timeout,
+        proxy=proxy,
+        retry_attempts=retry_attempts,
     )
+
+
+def resolve_http_proxies(endpoint: str, explicit_proxy: str = "") -> dict[str, str]:
+    """Resolve HTTP/HTTPS proxies without letting NO_PROXY/LOCAL_PROXY mask system proxies.
+
+    Python's stdlib ``urllib.request.getproxies()`` short-circuits as
+    ``getproxies_environment() or getproxies_macosx_sysconf()``. When shell
+    environments define ``NO_PROXY`` or custom ``*_PROXY`` variables (such as
+    ``LOCAL_PROXY``) without ``HTTP_PROXY``/``HTTPS_PROXY``, stdlib skips the
+    macOS/Windows system HTTP(S) proxy and connects directly.
+    """
+    parsed = urllib.parse.urlsplit(endpoint)
+    host = (parsed.hostname or "").strip().lower()
+    if host in {"127.0.0.1", "localhost", "::1"}:
+        return {}
+
+    explicit = (explicit_proxy or "").strip()
+    if explicit:
+        if explicit.lower() in {"direct", "none", "off"}:
+            return {}
+        return {"http": explicit, "https": explicit}
+
+    try:
+        if host and urllib.request.proxy_bypass(host):
+            return {}
+    except Exception:
+        pass
+
+    env_proxies = urllib.request.getproxies_environment()
+    merged: dict[str, str] = {}
+    for scheme in ("http", "https"):
+        val = str(env_proxies.get(scheme) or "").strip()
+        if val:
+            merged[scheme] = val
+
+    if len(merged) < 2:
+        sys_proxies: dict[str, str] = {}
+        for getter_name in ("getproxies_macosx_sysconf", "getproxies_registry"):
+            getter = getattr(urllib.request, getter_name, None)
+            if callable(getter):
+                try:
+                    sys_proxies = getter() or {}
+                except Exception:
+                    sys_proxies = {}
+                if sys_proxies:
+                    break
+        for scheme in ("http", "https"):
+            if scheme not in merged:
+                val = str(sys_proxies.get(scheme) or "").strip()
+                if val:
+                    merged[scheme] = val
+    return merged
 
 
 def _sigv4_sign(key: bytes, msg: str) -> bytes:
@@ -436,33 +499,62 @@ class S3Client:
         payload: bytes = b"",
         extra_headers: dict[str, str] | None = None,
     ) -> tuple[int, dict[str, str], bytes]:
-        url, headers = self.sign_headers(method, key, query, payload, extra_headers)
-        req = urllib.request.Request(
-            url,
-            data=payload if method.upper() in {"PUT", "POST"} else None,
-            headers=headers,
-            method=method.upper(),
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=self.config.timeout_seconds) as resp:
-                resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-                return resp.status, resp_headers, resp.read()
-        except urllib.error.HTTPError as exc:
-            body_text = ""
-            try:
-                body_text = exc.read(512).decode("utf-8", errors="replace").strip()
-            except OSError:
-                pass
-            code_match = re.search(r"<Code>([^<]+)</Code>", body_text)
-            msg_match = re.search(r"<Message>([^<]+)</Message>", body_text)
-            detail = (
-                f"{code_match.group(1)}: {msg_match.group(1)}"
-                if code_match and msg_match
-                else (code_match.group(1) if code_match else body_text[:160])
+        proxies = resolve_http_proxies(self.config.endpoint, self.config.proxy)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
+        route_note = f"via {proxies.get('https') or proxies.get('http')}" if proxies else "direct"
+        max_attempts = max(1, int(getattr(self.config, "retry_attempts", 3) or 1))
+        base_backoff = max(0.0, float(getattr(self.config, "retry_backoff_seconds", 0.6)))
+        retryable_statuses = {429, 500, 502, 503, 504}
+        last_exc: CloudSyncError | None = None
+
+        for attempt in range(1, max_attempts + 1):
+            url, headers = self.sign_headers(method, key, query, payload, extra_headers)
+            req = urllib.request.Request(
+                url,
+                data=payload if method.upper() in {"PUT", "POST"} else None,
+                headers=headers,
+                method=method.upper(),
             )
-            raise CloudSyncError(f"S3 {method} 失败（HTTP {exc.code}）：{detail or exc.reason}") from exc
-        except (urllib.error.URLError, OSError, TimeoutError) as exc:
-            raise CloudSyncError(f"无法连接云端存储（{self.config.endpoint}）：{exc}") from exc
+            try:
+                with opener.open(req, timeout=self.config.timeout_seconds) as resp:
+                    resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+                    return resp.status, resp_headers, resp.read()
+            except urllib.error.HTTPError as exc:
+                body_text = ""
+                try:
+                    body_text = exc.read(512).decode("utf-8", errors="replace").strip()
+                except OSError:
+                    pass
+                finally:
+                    try:
+                        exc.close()
+                    except Exception:
+                        pass
+                code_match = re.search(r"<Code>([^<]+)</Code>", body_text)
+                msg_match = re.search(r"<Message>([^<]+)</Message>", body_text)
+                detail = (
+                    f"{code_match.group(1)}: {msg_match.group(1)}"
+                    if code_match and msg_match
+                    else (code_match.group(1) if code_match else body_text[:160])
+                )
+                err = CloudSyncError(f"S3 {method} 失败（HTTP {exc.code}，{route_note}）：{detail or exc.reason}")
+                if exc.code in retryable_statuses and attempt < max_attempts:
+                    last_exc = err
+                    if base_backoff > 0:
+                        time.sleep(base_backoff * (2 ** (attempt - 1)))
+                    continue
+                raise err from exc
+            except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as exc:
+                err = CloudSyncError(f"无法连接云端存储（{self.config.endpoint}，{route_note}）：{exc}")
+                if attempt < max_attempts:
+                    last_exc = err
+                    if base_backoff > 0:
+                        time.sleep(base_backoff * (2 ** (attempt - 1)))
+                    continue
+                raise err from exc
+
+        assert last_exc is not None
+        raise last_exc
 
     def test_connection(self) -> dict[str, Any]:
         """Verify bucket access via ListObjectsV2 (max-keys=1)."""
