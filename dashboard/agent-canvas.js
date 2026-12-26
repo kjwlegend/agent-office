@@ -261,6 +261,13 @@
     $('agent-focus').setAttribute('aria-label',value?ui('退出专注画布'):ui('进入专注画布'));
     $('agent-focus').setAttribute('aria-pressed',String(value));needsFit=true;
   }
+  function showObservationTime(){
+    const time=$('agent-observed-at');
+    if(!graph.observed_at){time.textContent='';return;}
+    const date=new Date(graph.observed_at);
+    time.title=graph.observed_at;
+    time.textContent=ui('Agent 观察')+' '+date.toLocaleString(i18n.locale,{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+  }
   function renderGraph() {
     if(scope.page!=='agents')return;
     $('agent-viewport').dataset.scene=sceneMode;
@@ -271,7 +278,7 @@
     $('agent-summary').innerHTML=[[ui('项目'),new Set(pool.map(n=>n.project_id)).size],[ui('会话'),pool.filter(n=>n.kind==='session').length],[ui('活动'),pool.filter(n=>active.has(n.status)).length],[ui('待确认 / 失败'),pool.filter(n=>['unknown','failed'].includes(n.status)).length]].map(([label,value])=>`<div class="agent-summary-item"><span>${label}</span><b>${number(value)}</b></div>`).join('');
     const pollSec=graph.recommended_poll_seconds||graph.refresh_seconds||5;
     $('agent-connection-label').textContent=connected?(paused?ui('已暂停自动观察'):streamMode==='sse'?ui('本地观察 · 实时推送'):ui('本地观察 · ')+pollSec+ui(' 秒更新')):failed?ui('连接中断 · 保留最后观察'):ui('离线观察快照');
-    $('agent-observed-at').textContent=graph.observed_at?ui('观察于 ')+new Date(graph.observed_at).toLocaleTimeString(i18n.locale,{hour12:false}):'';
+    showObservationTime();
     $('agent-pause').disabled=!connected;
     $('agent-pause').textContent=paused?ui('继续更新'):ui('暂停更新');$('agent-pause').setAttribute('aria-pressed',String(paused));
     const observing=connected&&!paused&&!graph.data_stale;
@@ -509,7 +516,7 @@
     if (observedAt) graph.observed_at = observedAt;
     if (recommendedPoll) graph.recommended_poll_seconds = Number(recommendedPoll) || graph.recommended_poll_seconds;
     if ($('agent-observed-at') && graph.observed_at) {
-      $('agent-observed-at').textContent = ui('观察于 ') + new Date(graph.observed_at).toLocaleTimeString(i18n.locale, {hour12:false});
+      showObservationTime();
     }
     const now = Date.now() / 1000;
     const expiredActive = (graph.nodes || []).some(n => active.has(n.status) && now - n.last_activity_at > 300);

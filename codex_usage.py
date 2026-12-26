@@ -30,7 +30,7 @@ APP_DIR = Path(__file__).resolve().parent
 DEFAULT_CONFIG = APP_DIR / "config.json"
 DEFAULT_PRICING = APP_DIR / "pricing.json"
 DEFAULT_DB = APP_DIR / ".codex-usage" / "usage.sqlite3"
-SCAN_VERSION = 8
+SCAN_VERSION = 9
 FORK_BOOTSTRAP_GAP_SECONDS = 3.0
 TOKEN_FIELDS = (
     "input_tokens",
@@ -146,6 +146,7 @@ def connect_db(path: Path) -> sqlite3.Connection:
     for column, definition in migrations.items():
         if column not in existing_columns:
             conn.execute(f"ALTER TABLE usage_events ADD COLUMN {column} {definition}")
+    conn.execute("CREATE INDEX IF NOT EXISTS usage_session_time_idx ON usage_events(session_id, timestamp)")
     conn.commit()
     from cloud_sync import ensure_sync_tables
 
@@ -277,7 +278,8 @@ def discover_files(codex_home: Path, start: date | None = None, end: date | None
                 if end and file_day and file_day > end:
                     continue
                 result.append(path)
-    return sorted(result)
+    # A thread can span both archived and active directories.
+    return sorted(result, key=lambda path: (path.name, str(path)))
 
 
 @dataclass
@@ -289,6 +291,25 @@ class ScanStats:
     invalid_lines: int = 0
     bytes_read: int = 0
     removed: int = 0
+
+
+def previous_rollout_total(conn: sqlite3.Connection, session_id: str, path: str,
+                           timestamp: str) -> dict[str, int] | None:
+    """Only inherit a completed earlier segment of this exact thread."""
+    if not session_id or not timestamp:
+        return None
+    row = conn.execute(
+        """SELECT f.state_json FROM usage_events e JOIN files f ON f.path = e.file_path
+           WHERE e.session_id = ? AND e.timestamp <= ? AND e.file_path != ?
+             AND e.agent_tool = 'codex'
+           ORDER BY e.timestamp DESC LIMIT 1""", (session_id, timestamp, path)
+    ).fetchone()
+    if not row:
+        return None
+    state = json.loads(row["state_json"])
+    if state.get("last_token_timestamp", state.get("last_interesting_timestamp", "")) > timestamp:
+        return None
+    return normalize_usage(state.get("previous_total"))
 
 
 def scan_one_file(
@@ -378,6 +399,9 @@ def scan_one_file(
                 state["session_id"] = session_id
                 if not state.get("root_session_id"):
                     state["root_session_id"] = session_id
+                    base = payload.get("history_base")
+                    state["continued"] = bool(session_id and isinstance(base, dict)
+                                              and base.get("thread_id") == session_id)
                     source = payload.get("source")
                     is_subagent = isinstance(source, dict) and isinstance(source.get("subagent"), dict)
                     state["originator"] = str(payload.get("originator") or "unknown")
@@ -430,13 +454,23 @@ def scan_one_file(
             if not isinstance(info, dict):
                 continue
             total = normalize_usage(info.get("total_token_usage"))
+            previous = state.get("previous_total")
+            if total is not None and previous is None and not state.get("fork_bootstrap"):
+                previous = previous_rollout_total(
+                    conn, state.get("root_session_id", ""), path_text, str(timestamp_value or "")
+                )
+            delta, reset = usage_delta(total, previous) if total is not None else (None, False)
             if total is None:
                 # Very old records may expose only a per-request usage value.
-                total = normalize_usage(info.get("last_token_usage"))
-                state["previous_total"] = None
-            delta, reset = usage_delta(total, state.get("previous_total")) if total else (None, False)
+                last = normalize_usage(info.get("last_token_usage"))
+                delta = last if last and last["total_tokens"] else None
+            elif previous is None and state.get("continued"):
+                # A quick scan can omit the earlier file. Never bill inherited history.
+                last = normalize_usage(info.get("last_token_usage"))
+                delta = last if last and 0 < last["total_tokens"] <= total["total_tokens"] else None
             if total is not None:
                 state["previous_total"] = total
+                state["last_token_timestamp"] = str(timestamp_value or "")
             if reset:
                 state["counter_cycle"] = int(state.get("counter_cycle", 0)) + 1
             if delta is None or state.get("fork_bootstrap"):

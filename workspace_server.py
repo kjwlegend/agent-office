@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import secrets
+import select
+import socket
 import sqlite3
 import threading
 import time
@@ -17,6 +20,12 @@ from urllib.request import urlopen
 from agent_graph import ACTIVE_STATES, AgentGraphCollector
 from app_version import VERSION
 from release_status import ReleaseChecker
+from video_commons import public_copy
+from video_folders import VideoFolders
+from video_download import SAMPLE, VideoCatalog, inspect_source
+from video_relay import STREAM_PATH, SavedVideo, VideoRelay
+from video_resolver import ResolveError, mobile_share_code, probe_ticket, probe_video, resolve_video
+from video_youtube import YouTubeDownloads
 
 
 def _compute_graph_etag(payload: dict) -> str:
@@ -74,6 +83,23 @@ class WorkspaceServer(ThreadingHTTPServer):
         self.job_exec_lock = threading.Lock()
         self.subscriptions_provider = subscriptions_provider
         self.release_checker = ReleaseChecker()
+        self.video_slots = threading.BoundedSemaphore(4)
+        self.video_key = secrets.token_bytes(32)
+        self.video_relay = VideoRelay()
+        self.video_catalog = VideoCatalog()
+        self.video_folders = VideoFolders(report_path.parent / ".codex-usage" / "video-folder.json")
+        self.youtube_downloads = YouTubeDownloads(self.video_relay)
+
+    def service_actions(self):
+        self.video_relay.expire()
+        self.video_catalog.expire()
+        self.youtube_downloads.expire()
+
+    def handle_error(self, request, client_address):
+        try:
+            super().handle_error(request, client_address)
+        except OSError:
+            pass
 
     def shutdown(self):
         stop = getattr(self, "stop_event", None)
@@ -217,9 +243,15 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             pass
 
     def log_message(self, format, *args):
-        # API polling and SSE are intentionally quiet; no request bodies or node titles are logged.
-        if args and str(args[1] if len(args) > 1 else "") not in {"200", "204", "304"}:
-            super().log_message(format, *args)
+        if STREAM_PATH in getattr(self, "path", ""):
+            return
+        # API polling, SSE, and 202 async accepts are intentionally quiet; never let a
+        # detached PTY/pipe stderr (EIO / EPIPE) abort an in-flight HTTP response.
+        if args and str(args[1] if len(args) > 1 else "") not in {"200", "202", "204", "304"}:
+            try:
+                super().log_message(format, *args)
+            except OSError:
+                pass
 
     def _send_security_headers(self):
         self.send_header("Cache-Control", "no-store")
@@ -330,6 +362,14 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             with self.server.graph_lock:
                 self.server.sse_clients = max(0, self.server.sse_clients - 1)
 
+    def do_HEAD(self):
+        if not self.valid_host():
+            self.respond(403, b"")
+        elif self.path.startswith(STREAM_PATH):
+            self.server.video_relay.serve(self)
+        else:
+            self.respond(404, b"")
+
     def do_GET(self):
         if not self.valid_host():
             self.json_response(403, {"error": "仅允许本机工作台地址"})
@@ -360,6 +400,11 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 self.json_response(200, {"ok": True, "app": "codex-local-workbench", "version": VERSION, "workspace": str(self.server.report_path.parent), "mode": "local_records", "codex_read_only": True})
             elif path == "/api/usage-refresh":
                 self.json_response(200, self.server.usage_status())
+            elif path.startswith(STREAM_PATH):
+                self.server.video_relay.serve(self)
+            elif path == "/api/video/playback-check.mp4":
+                clip = Path(__file__).resolve().parent / "dashboard/assets/playback-check.mp4"
+                self.respond(200, clip.read_bytes(), "video/mp4")
             elif path == "/api/cloud-sync":
                 self.json_response(200, self.server.cloud_sync_status())
             elif path == "/api/subscriptions":
@@ -377,17 +422,74 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         except (OSError, ValueError) as exc:
             self.json_response(503, {"error": "本地数据暂不可读：" + str(exc)[:180]})
 
+    def _drain_small_body(self):
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return
+        if 0 < size <= 8192:
+            try:
+                self.rfile.read(size)
+            except OSError:
+                pass
+
+    def _download_video(self, data):
+        # One authenticated same-origin request. Each progress record is a
+        # complete JSON line. Disconnects stop the copy and remove partials.
+        self.close_connection = True
+        self.send_response(200)
+        self._send_security_headers()
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        def emit(record):
+            # When the user cancels during ffprobe/ffmpeg, check for the
+            # closed reader again before publishing the finished file.
+            if (record["stage"] == "publishing" and select.select([self.connection], [], [], 0)[0]
+                    and not self.connection.recv(1, socket.MSG_PEEK)):
+                raise BrokenPipeError
+            self.wfile.write((json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8"))
+            self.wfile.flush()
+
+        try:
+            emit({"stage": "starting"})
+            if not isinstance(data, dict):
+                raise ResolveError("invalid")
+            folder = self.server.video_folders.destination(data.pop("folder_id", None))
+            if "provider" in data:
+                emit(self.server.youtube_downloads.download(data, self.server.video_catalog, emit, folder=folder))
+            else:
+                saved = self.server.video_catalog.download(data, emit, folder=folder)
+                path = Path(saved["path"])
+                if path.suffix == ".mp4":
+                    try:
+                        saved["local"] = self.server.video_relay.issue_saved(SavedVideo.capture(path))["path"]
+                    except (OSError, ResolveError):
+                        pass  # The file was saved even if it has since moved.
+                emit(saved)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except ResolveError as exc:
+            emit({"stage": "error", "error": str(exc)})
+        except (OSError, ValueError, http.client.HTTPException):
+            emit({"stage": "error", "error": "save_failed"})
+
     def do_POST(self):
         # No API sends prompts, resumes threads, interrupts turns, or edits Codex DBs.
         origin = self.headers.get("Origin", "")
         if not self.valid_host() or origin not in {"http://" + h for h in self.server.hosts}:
+            self._drain_small_body()
             self.json_response(403, {"error": "业务编排只允许在本机工作台内修改"})
             return
         if self.headers.get("X-Workspace-Token") != self.server.edit_token:
+            self._drain_small_body()
             self.json_response(403, {"error": "请重新连接工作台后再保存"})
             return
         path = urlsplit(self.path).path
-        if path not in {"/api/hierarchy", "/api/usage-refresh", "/api/cloud-sync"}:
+        video_actions = {"/api/video/folder", "/api/video/resolve", "/api/video/probe", "/api/video/relay", "/api/video/download"}
+        if path not in {"/api/hierarchy", "/api/usage-refresh", "/api/cloud-sync"} | video_actions:
+            self._drain_small_body()
             self.json_response(404, {"error": "没有这个操作"})
             return
         try:
@@ -396,6 +498,55 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 self.json_response(400, {"error": "请求必须是小于 8 KiB 的 JSON"})
                 return
             data = json.loads(self.rfile.read(size))
+            if path == "/api/video/download":
+                self._download_video(data)
+                return
+            if path in video_actions:
+                if not self.server.video_slots.acquire(blocking=False):
+                    self.json_response(429, {"error": "busy"})
+                    return
+                try:
+                    if path == "/api/video/folder":
+                        if data not in ({"lang": "zh-CN"}, {"lang": "en"}):
+                            raise ResolveError("invalid")
+                        result = self.server.video_folders.choose(data["lang"] == "en")
+                    elif (path in ("/api/video/probe", "/api/video/relay") and isinstance(data, dict)
+                            and set(data) == {"source"}):
+                        item = self.server.video_catalog.get(data["source"])
+                        if path == "/api/video/probe":
+                            result = inspect_source(item)
+                        else:
+                            result = self.server.video_relay.issue_target(item.platform, item.url, item.origin, item.kind)
+                    elif path == "/api/video/probe":
+                        result = probe_video(data, self.server.video_key)
+                    elif path == "/api/video/relay":
+                        result = self.server.video_relay.issue(data, self.server.video_key)
+                    elif data == {"sample": "flower"}:
+                        result = self.server.video_catalog.register({**SAMPLE, "sources": [dict(SAMPLE["sources"][0])]})
+                    elif (isinstance(data, dict) and set(data) == {"catalog", "youtube_id"}
+                          and data["catalog"] == "commons"):
+                        result = self.server.video_catalog.register(public_copy(data["youtube_id"]))
+                    else:
+                        if not isinstance(data, dict) or set(data) != {"url"} or not isinstance(data["url"], str):
+                            raise ResolveError("invalid")
+                        result = resolve_video(data["url"])
+                        self.server.youtube_downloads.attach(result)
+                        if result["platform"] in {"wechat", "xiaohongshu"} and not result["sources"]:
+                            result["mobile_code"] = mobile_share_code(data["url"])
+                        for track in result["sources"]:
+                            track["ticket"] = probe_ticket(self.server.video_key, result["platform"], track["url"])
+                        self.server.video_catalog.register(result)
+                    if path == "/api/video/resolve":
+                        result["destination"] = self.server.video_folders.current()
+                except ResolveError as exc:
+                    self.json_response(400, {"error": str(exc)})
+                except (ValueError, RecursionError, OverflowError, TypeError, OSError, http.client.HTTPException):
+                    self.json_response(502, {"error": "upstream"})
+                else:
+                    self.json_response(200, result)
+                finally:
+                    self.server.video_slots.release()
+                return
             if path == "/api/usage-refresh":
                 if data != {}:
                     raise ValueError("更新用量不接受额外参数")

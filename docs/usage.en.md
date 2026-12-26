@@ -2,7 +2,7 @@
 
 [中文](usage.zh-CN.md) · English · [Back to the project](../README.en.md)
 
-This guide covers setup, the six pages, the Agent office, refresh behavior, configuration, and troubleshooting. Run commands from the `agent-office` directory unless stated otherwise.
+This guide covers setup, the eight pages, the Agent office, refresh behavior, configuration, and troubleshooting. Run commands from the `agent-office` directory unless stated otherwise.
 
 ## 1. Start locally
 
@@ -38,11 +38,15 @@ Replace example paths with real directories and quote paths containing spaces. S
 
 Offline HTML includes its resources and does not download fonts, scripts, or 3D models. Language and accounting filters still work, but characters do not play active-work effects and historical records are not represented as current observations.
 
-The sidebar GitHub icon opens the repository. The version button shows **v0.5.3** and opens a release comparison. Opening this panel asks the local service for the latest published GitHub release, with states for a newer release, an up-to-date version, a newer local version or no published release. **Check for updates** retries the check. Ordinary reporting and offline files do not check GitHub. Requests contain only the public repository address and application version, without local chat or usage records.
+Choose a tool in the toolbar, then open Filters to search projects and models. Press Enter to choose the first match. Changing tools keeps compatible filters and reports any removed ones. Remove a chip with × or use Clear filters to keep the date range. Reset also restores the default dates. Usage updated shows the loaded report timestamp. Agents observed tracks the latest office observation; refreshing status does not rescan usage.
+
+The sidebar GitHub icon opens the repository. The version button shows **v0.5.13** and opens a release comparison. Opening this panel asks the local service for the latest published GitHub release, with states for a newer release, an up-to-date version, a newer local version or no published release. **Check for updates** retries the check. Ordinary reporting and offline files do not check GitHub. Requests contain only the public repository address and application version, without local chat or usage records.
+
+When a Codex thread spans several logs, the dashboard counts only the increase from the preceding log. If that log is unavailable, the first snapshot of an explicitly continued thread contributes only its latest request.
 
 ## 2. Language, navigation, and global filters
 
-The shared navigation rail contains Overview, Subscriptions & quotas, Agent canvas, Projects, Models, Explore, and Data & methodology. Hover or keyboard-focus an icon to see its name. Narrow screens use top navigation.
+The shared navigation rail contains Overview, Subscriptions & quotas, Agent canvas, Projects, Models, Explore, Video resolver, and Data & methodology. Hover or keyboard-focus an icon to see its name. Narrow screens use top navigation.
 
 Use **EN / 中** to switch language. The preference is local and the URL fragment carries `lang=en` or `lang=zh-CN`. This is not machine translation of your chats: project names, task excerpts, and other user content retain their original text.
 
@@ -53,6 +57,34 @@ All history means records available in the current local index, not all server-s
 The page and filters persist in the URL fragment and normally survive a reload. Do not publicly share URLs containing private project names.
 
 Reports use a compact range toolbar. Choose a date preset directly, click the date summary to edit dates, and open Filters for project/model selections. Applied range, filter count and pricing coverage stay visible. Editors close without taking report space; Escape or an outside click dismisses them. Applied filters persist across pages and reloads.
+
+### Video resolver and downloads
+
+Open the [local video resolver](http://127.0.0.1:8766/codex-usage-report.html#page=video) while the workbench server is running. The page accepts one post link or a share message containing one URL from Douyin, Bilibili, YouTube, WeChat Channels, RedNote or TikTok. Only download material you have permission to save.
+
+1. Paste a link or choose a sample, then click **Find downloads**. For a multipart Bilibili post, keep the `p` parameter. The sample buttons only fill the input.
+2. Select a resolution and a **Video codec**. The workbench groups formats by their shorter edge and picks a server automatically. If H.264 and H.265 are both available, compare the sizes shown on their buttons. Bitrate is shown when the size is unknown and available bitrate information exists.
+3. The **Local player** loads the selected stream automatically and waits for you to press play. Separate audio and video tracks preview individually. Leave **Merge audio and video** checked to save both tracks in one file. A saved MP4 loads directly in the player. Browser support for H.265 varies.
+4. Copy the selected **Source media URL** or expand **Links and checks** to get a temporary playback URL on this computer. Playlists and single fragments are links only.
+5. Choose a **Save folder** before downloading, or click **Download** to open the system folder picker on the first save. Cancelling the picker stops that save. The service remembers the selected folder locally across restarts. Click **Change** to choose another folder. If the folder is unavailable, select it again. Duplicate names get a numeric suffix. Paths stay out of the usage report.
+
+**Douyin.** The platform download can be off while the public player still returns video streams. In this case the workbench explains the setting and lists the available playback resolutions. Select one to copy its **Public playback URL** or use the local player. If a direct URL returns HTTP 403 elsewhere, use **Get local playback URL** on the same computer. Resolve again to refresh expired URLs.
+
+**Save playback file** saves the selected public rendition. Its content, encoding and resolution may differ from the creator's upload. The platform's download setting stays unchanged. Only save content you own or have permission to use. The workbench does not submit Douyin links to DLPanda. It explains when no public streams are available and excludes private, paid and encrypted media.
+
+**YouTube.** Choose YouTube to fill in the [NASA Perseverance landing video](https://www.youtube.com/watch?v=4czjS9h4Fpg), or paste a watch, youtu.be, Shorts, live or embed link. Click **Find downloads**. The workbench keeps the video ID and drops timestamps, playlist information and tracking parameters. Direct media URLs from YouTube appear in the source list. A visitor check may still allow access to a public title and author.
+
+**Download via Yoink.** The workbench offers three target resolutions when YouTube returns a guest check or no media and public metadata is available. The option is unavailable for private, account-restricted or protected formats.
+
+1. Choose 480p, 720p or 1080p and click **Download via Yoink**. Only this step sends a canonical YouTube link to the third-party site [yoink.tools](https://yoink.tools/). The helper uses a fresh Chrome session without your personal browser profile. The site can see the video ID and the network request, so only submit links you are comfortable sharing.
+2. [Yoink documents each choice as a maximum](https://github.com/coah80/yoink#quality-and-limits). The service can return a lower resolution. The workbench checks the filename, MP4 header, duration and tracks, measures the shorter edge, then decodes the entire file. If you request 480p and receive 360p, the workbench shows the actual resolution and discards the file. It does no local upscaling or transcoding. The limit is 1 GiB per file.
+3. Click **Play local file** or copy its local playback link. The link supports seeking for up to 15 minutes. This option does not expose a Google video server URL. Resolving the same video again within 30 minutes can renew the links for unchanged files. Restarting clears these temporary records. Saved files remain on disk. Availability depends on the third party. A sign-in or verification request stops the download.
+
+**Local tools.** Downloading requires `ffprobe`. Merging tracks and verifying Yoink downloads also require `ffmpeg`. Make both available on the server's PATH. Dynamic format checks for Douyin, TikTok and YouTube, and the optional Yoink download, use an isolated Google Chrome session with Node.js 18 or later. From the repository root run `npm ci --prefix scripts/video --ignore-scripts` to install the pinned dependency. Basic reporting does not need these tools.
+
+**Availability and privacy.** Some posts return a sign-in request, an unavailable link, a preview, protected formats or disabled downloads. No resolution is guaranteed for any platform. For a connection check, try **Test local playback** or **Test online relay** with the public MDN sample. Certain WeChat and RedNote short links can display a locally generated QR code when Python's optional `qrcode` package is installed.
+
+Media selections are kept in server memory for up to 30 minutes and relay addresses for up to 15 minutes. Restarting clears them. Resolve again if a link expires. Only an explicit Yoink download shares a link with a third-party downloader. It keeps post addresses, signed links and downloaded files out of usage reports. Keep signed links private.
 
 ## 3. Read the usage dashboard
 

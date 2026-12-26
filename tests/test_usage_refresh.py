@@ -72,3 +72,35 @@ class UsageRefreshTests(unittest.TestCase):
         server=self.start();self.assertFalse(self.request(server)[1]['available'])
         with self.assertRaises(HTTPError) as error:self.request(server,'POST')
         self.assertEqual(error.exception.code,400);error.exception.close()
+
+    def test_detached_stderr_eio_never_aborts_202_403_or_404_responses(self):
+        import errno
+        from unittest import mock
+
+        class DeadStderr:
+            def write(self, _data):
+                raise OSError(errno.EIO, 'Input/output error')
+            def flush(self):
+                raise OSError(errno.EIO, 'Input/output error')
+
+        server=WorkspaceServer(('127.0.0.1',0),None,self.report,sync_cloud=lambda:{'ok':True})
+        self.servers.append(server)
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        base=f'http://127.0.0.1:{server.server_port}'
+
+        with mock.patch('sys.stderr', DeadStderr()):
+            # 202 Accepted on POST /api/cloud-sync
+            req=Request(base+'/api/cloud-sync',data=b'{}',headers={'Content-Type':'application/json','Origin':base,'X-Workspace-Token':server.edit_token},method='POST')
+            with urlopen(req) as resp:
+                self.assertEqual(resp.status,202)
+                payload=json.load(resp)
+            self.assertEqual(payload['revision'],1)
+            # 403 Forbidden on stale token
+            bad=Request(base+'/api/cloud-sync',data=b'{}',headers={'Content-Type':'application/json','Origin':base,'X-Workspace-Token':'stale'},method='POST')
+            with self.assertRaises(HTTPError) as err403:
+                urlopen(bad)
+            self.assertEqual(err403.exception.code,403);err403.exception.close()
+            # 404 Not Found on unknown route
+            with self.assertRaises(HTTPError) as err404:
+                urlopen(base+'/api/does-not-exist')
+            self.assertEqual(err404.exception.code,404);err404.exception.close()

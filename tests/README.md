@@ -18,7 +18,7 @@ For portable bilingual browser tests, install Playwright in a temporary developm
 node tests/i18n.browser.cjs
 ```
 
-This suite starts a temporary loopback server with synthetic usage and agent records, exercises English/Chinese, filters, all six pages, 3D scenes, mobile layout, offline HTML, and storage fallback, then closes the server. It does not read, scan, or modify your Codex account records.
+This suite starts a temporary loopback server with synthetic usage and agent records, exercises English/Chinese, filters, all eight pages, 3D scenes, mobile layout, offline HTML, and storage fallback, then closes the server. It does not read, scan, or modify your Codex account records.
 
 Character and relationship quality has a separate fictional-data browser check:
 
@@ -113,4 +113,15 @@ Fictional records verify that saved custom dates keep the editor closed, first d
 node tests/sidebar-release.browser.cjs
 ```
 
-Fictional reports and mocked release responses cover the repository link, v0.3.2, on-demand loading, newer/same/older/unknown releases, no release, rate limits and failures, keyboard/outside dismissal, both languages across all six pages at 320–1440px, and offline snapshots. Python tests check SemVer precedence, the fixed public GitHub request, cached concurrent checks and the local API. No test contacts GitHub or reads account records; captures stay in ignored `work/`.
+Fictional reports and mocked release responses cover the repository link, the current version, on-demand loading, newer/same/older/unknown releases, no release, rate limits and failures, keyboard/outside dismissal, both languages across all eight pages at 320–1440px, and offline snapshots. Python tests check SemVer precedence, the fixed public GitHub request, cached concurrent checks and the local API. No test contacts GitHub or reads account records; captures stay in ignored `work/`.
+
+
+## Video resolver
+
+Run `python3 -m unittest tests.test_video_resolver tests.test_video_relay tests.test_video_download tests.test_video_folders tests.test_video_youtube tests.test_video_yoink tests.test_video_douyin` for the six page parsers, origin checks, redirects, handle expiration, range responses, rejected files, separate tracks and atomic saves. If ffprobe and FFmpeg are on PATH the tests also validate saved files and merge the bundled clip with a generated silent audio track in a temporary directory.
+
+Douyin fixtures cover an optional platform download alongside public playback streams, conflicts between page and player flags, private or encrypted variants, host filtering and a local sample save.
+
+YouTube fixtures cover canonical URLs, verification responses, public metadata, the opt-in Commons lookup, license and source checks, and WebM to MP4 conversion. With FFmpeg they also pair locally generated 480p, 720p and 1080p H.264 tracks with AAC, then decode each merged MP4. The Yoink tests check explicit opt-in, input restrictions, resolution mismatches, file identity, range requests and cached playback with a simulated provider. These offline tests do not verify access to a live provider or the YouTube CDN.
+
+Run `node tests/video.browser.cjs` in the Playwright environment above. The test covers resolution and codec selection, folder selection and cancellation, saved file playback, redirected URLs, native playback, audio merging controls, cancellations, failed downloads, navigation and responsive layout. It serves only local fixtures and checks for unintended external requests.

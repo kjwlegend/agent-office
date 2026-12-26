@@ -110,9 +110,9 @@
     '7d':[shiftDay(today,-6),today], '30d':[shiftDay(today,-29),today],
     '90d':[shiftDay(today,-89),today], overall:[earliest,today]
   };
-  const pageNames = i18n.dictionary({overview:'总览',subscriptions:'订阅与额度',agents:'Agent 画布',projects:'项目',models:'模型',explore:'探索分析',methods:'数据与口径'});
-  const pageTitles = i18n.dictionary({overview:'用量总览',subscriptions:'订阅额度与多设备聚合',agents:'Agent 工作画布',projects:'项目投入',models:'模型使用',explore:'探索分析',methods:'数据与口径'});
-  const descriptions = i18n.dictionary({overview:'统一洞察 Codex、Claude Code、Antigravity、MiniMax Code、Oh My Pi、DeepSeek Harness 等多 Agent 投入与变化。',subscriptions:'查看各订阅剩余额度、重置倒计时、预估可消耗 Token 与多设备云端聚合状态。',agents:'跨工具、跨项目观察多 Agent 像素工作室、实时状态与协作对话。',projects:'从投入分布到项目详情，找到多 Agent 用量背后的变化。',models:'查看 GPT、Claude、Gemini、Grok、Step、DeepSeek、GLM、Kimi、Qwen、MiniMax 跨家族模型用量与成本构成。',explore:'在同一筛选范围内，从更多角度理解你的多端用量。',methods:'了解多端接入状态、计价覆盖与每个指标的含义。'});
+  const pageNames = i18n.dictionary({overview:'总览',subscriptions:'订阅与额度',agents:'Agent 画布',projects:'项目',models:'模型',explore:'探索分析',video:'视频解析',methods:'数据与口径'});
+  const pageTitles = i18n.dictionary({overview:'用量总览',subscriptions:'订阅额度与多设备聚合',agents:'Agent 工作画布',projects:'项目投入',models:'模型使用',explore:'探索分析',video:'视频解析',methods:'数据与口径'});
+  const descriptions = i18n.dictionary({overview:'统一洞察 Codex、Claude Code、Antigravity、MiniMax Code、Oh My Pi、DeepSeek Harness 等多 Agent 投入与变化。',subscriptions:'查看各订阅剩余额度、重置倒计时、预估可消耗 Token 与多设备云端聚合状态。',agents:'跨工具、跨项目观察多 Agent 像素工作室、实时状态与协作对话。',projects:'从投入分布到项目详情，找到多 Agent 用量背后的变化。',models:'查看 GPT、Claude、Gemini、Grok、Step、DeepSeek、GLM、Kimi、Qwen、MiniMax 跨家族模型用量与成本构成。',explore:'在同一筛选范围内，从更多角度理解你的多端用量。',video:'解析媒体地址，选择清晰度，将视频保存到本机。',methods:'了解多端接入状态、计价覆盖与每个指标的含义。'});
   const dimensions = i18n.dictionary({device:'设备',agent_tool:'Agent 工具',project:'项目',model_family:'模型家族',model:'模型',project_model:'项目 × 模型',day:'日期',month:'月份',weekday:'星期',hour:'小时',heatmap:'星期 × 小时',workspace:'工作目录',agent_type:'主 / 子代理',agent_nickname:'子代理角色',source_surface:'来源入口',originator:'发起端',reasoning_effort:'推理等级',cli_version:'工具版本',model_provider:'模型供应商',context_window:'上下文窗口'});
   const metrics = i18n.dictionary({estimated_cost_usd:'已计价金额',total_tokens:'总 Token',calls:'模型续跑',token_cache_hit_rate:'缓存命中率',cached_input_tokens:'缓存命中 Token',cache_savings_usd:'缓存节省估算',input_tokens:'输入 Token',uncached_input_tokens:'未缓存输入 Token',cache_write_input_tokens:'缓存写入 Token',output_tokens:'输出 Token',reasoning_output_tokens:'推理 Token',reasoning_ratio:'推理占输出',request_cache_hit_rate:'请求命中率',sessions:'会话数',unknown_price_calls:'未计价续跑',unknown_price_tokens:'未计价 Token',average_tokens_per_call:'平均每次 Token',average_cost_per_call:'每次已计价续跑金额'});
   const rateMetrics = new Set(['token_cache_hit_rate','reasoning_ratio','request_cache_hit_rate']);
@@ -194,6 +194,109 @@
   options($('model'), [...new Set([...records.map(r => r.model),...(report.agent_graph?.nodes || []).map(n=>n.model)])].sort().map(x => [x,x]), ui('全部模型'));
   options($('dimension'), Object.entries(dimensions)); options($('metric'), Object.entries(metrics));
 
+  // Keep a compact compatibility index, independent of the selected dates.
+  // A quiet day should not silently remove a valid project filter.
+  const filterKeys=['device','tool','project','model'];
+  const localDevice=report.devices?.local_device?.device_name || '本机';
+  function facets(rows) {
+    const unique=new Map();
+    for(const row of rows) {
+      const f={device:row.device||localDevice,tool:row.agent_tool||'codex',project:projectPath(row),model:row.model};
+      unique.set(JSON.stringify(f),f);
+    }
+    return [...unique.values()];
+  }
+  const usageFacets=facets(records);
+  let agentFacets=facets(report.agent_graph?.nodes||[]);
+  let noticeTimer;
+  function deviceRows() {
+    // Agent observations are local; device selection scopes usage only.
+    if(state.page==='agents')return agentFacets;
+    return state.device?usageFacets.filter(f=>f.device===state.device):usageFacets;
+  }
+  function choices() {
+    const rows=deviceRows();
+
+    return rows.filter(f=>!state.tool||state.tool===f.tool);
+  }
+  function reconcileFilters(changed) {
+    const removed=[];
+    if(state.tool && state.device && !choices().length && state.page!=='agents'){
+      if(changed==='tool'){removed.push(state.device);state.device='';}
+      else{removed.push(toolInfo(state.tool).label);state.tool='';}
+    }
+    const rows=choices();
+    if(state.project && !rows.some(f=>f.project===state.project)) {
+      removed.push(state.project);
+      state.project='';state.detail=false;state.returnProject='';
+    }
+    if(state.model && !rows.some(f=>(!state.project||state.project===f.project)&&state.model===f.model)) {
+      removed.push(state.model);state.model='';
+    }
+    const note=$('filter-notice');
+    clearTimeout(noticeTimer);
+    note.hidden=!removed.length;
+    if(removed.length){
+      note.textContent=ui('已移除不匹配的条件')+'：'+removed.join(' · ');
+      noticeTimer=setTimeout(()=>{note.hidden=true;},5500);
+    }
+  }
+  function clearQueries(){
+    for(const key of ['project','model']) $('find-'+key).value='';
+  }
+  function applyFilter(key,value){
+    state[key]=value;
+    if(key==='project'||key==='device'||key==='tool'){
+      state.returnProject='';
+      if(key==='project')state.detail=false;
+    }
+    clearQueries();
+    reconcileFilters(key);
+    state.pageIndex=0;render();
+  }
+  function updateLists(){
+    const rows=choices();
+    const available={
+      project:new Set(rows.map(f=>f.project)),
+      model:new Set(rows.filter(f=>!state.project||state.project===f.project).map(f=>f.model))
+    };
+    for(const key of ['project','model']){
+      const query=$('find-'+key).value.trim().toLowerCase();
+      let matches=0;
+      for(const opt of $(key).options){
+        if(!opt.value)continue;
+        opt.hidden=!available[key].has(opt.value)||!opt.text.toLowerCase().includes(query);
+        if(!opt.hidden)matches++;
+      }
+      $('empty-'+key).hidden=matches>0;
+    }
+  }
+  function showFilters(){
+    const labels={device:ui('设备'),tool:ui('Agent 工具'),project:ui('项目'),model:ui('模型')};
+    const active=filterKeys.filter(key=>state[key]);
+    const summary=$('filter-summary');
+    summary.hidden=!active.length;
+    summary.innerHTML=active.length?'<strong>'+ui('已筛选')+'</strong>'+active.map(key=>{
+      const label=labels[key]+' · '+(key==='tool'?toolInfo(state.tool).label:state[key]);
+      return '<button type="button" data-remove-filter="'+key+'" title="'+esc(label)+'" aria-label="'+ui('移除筛选')+' '+esc(label)+'"><span>'+esc(label)+'</span> ×</button>';
+    }).join('')+'<button type="button" id="clear-active">'+ui('清空筛选')+'</button>':'';
+    const buttons=[...$('agent-tool').options].map(opt=>
+      '<button type="button" data-choose-tool="'+esc(opt.value)+'" aria-pressed="'+(opt.value===state.tool)+'">'+esc(opt.text)+'</button>').join('');
+    const holder=$('tool-choices');
+    if(holder.innerHTML!==buttons)holder.innerHTML=buttons;
+    if($('global-filter-menu').open)updateLists();
+  }
+  for(const key of ['project','model']){
+    const input=$('find-'+key);
+    input.addEventListener('input',updateLists);
+    input.addEventListener('keydown',event=>{
+      if(event.key!=='Enter')return;
+      event.preventDefault();
+      const first=[...$(key).options].find(o=>o.value&&!o.hidden);
+      if(first)applyFilter(key,first.value);
+    });
+  }
+
   const hashKeys = ['page','start','end','device','tool','project','model','trend','projectSort','search','dimension','metric','sort','view','preset'];
   function saveState() {
     const params = new URLSearchParams(); hashKeys.forEach(k => { if(state[k]) params.set(k,state[k]); });
@@ -204,6 +307,7 @@
   }
   function restoreState() {
     const params = new URLSearchParams(location.hash.slice(1));
+    for(const key of filterKeys)state[key]='';
     if (pageNames[params.get('page')]) state.page = params.get('page');
     const validDay = value => /^\d{4}-\d{2}-\d{2}$/.test(value || '') && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value;
     if (validDay(params.get('start')) && validDay(params.get('end')) && params.get('start') <= params.get('end') && dayCount(params.get('start'),params.get('end')) <= 36600) {
@@ -223,6 +327,7 @@
     state.returnProject = [...$('project').options].some(o => o.value === params.get('returnProject')) ? params.get('returnProject') : '';
     state.scope = Object.keys(scopes).find(k => scopes[k][0] === state.start && scopes[k][1] === state.end) || 'custom';
     const range=params.get('range');if(scopes[range]){state.scope=range;[state.start,state.end]=scopes[range];}
+    if((state.device||state.tool||state.project) && deviceRows().length)reconcileFilters();
   }
   function renderWorkspaceMode() {
     $('workspace-mode').innerHTML='<i class="status-dot"></i>'+ui(observationConnected?'本地服务 · 用量快照':'本地快照');
@@ -244,18 +349,20 @@
     $('edit-date-range').setAttribute('aria-expanded',String(dateEditing));
     const filterCount=Number(Boolean(state.device))+Number(Boolean(state.tool))+Number(Boolean(state.project))+Number(Boolean(state.model));
     $('filter-count').textContent=String(filterCount);$('filter-count').hidden=!filterCount;
-    $('filter-summary').hidden=!filterCount;
+    showFilters();
     $('overallRange').textContent = `${state.start} — ${state.end}`;
     $('compact-range').textContent=state.start===state.end?state.start:state.start+' — '+(state.start.slice(0,4)===state.end.slice(0,4)?state.end.slice(5):state.end);
     $('edit-date-range').title=$('overallRange').textContent;
     $('edit-date-range').setAttribute('aria-label',ui('编辑日期范围')+' · '+$('overallRange').textContent);
-    $('filter-summary').textContent = [state.device, state.tool ? toolInfo(state.tool).label : '', state.project, state.model].filter(Boolean).join(' · ');
-    $('filter-summary').title=$('filter-summary').textContent;
+
+
     const coverageLabel=currentTotal.total_tokens?ui`已计价 Token ${coverageText(currentTotal)}${currentTotal.unknown_price_calls ? ui(' · 查看缺失') : ''}`:ui('暂无用量 · 查看口径');
     $('coverage-status').title=coverageLabel;$('coverage-status').setAttribute('aria-label',coverageLabel);
     $('coverage-status').textContent = currentTotal.total_tokens ? ui('计价覆盖')+' '+coverageText(currentTotal) : ui('暂无用量');
     $('coverage-status').classList.toggle('complete',!currentTotal.unknown_price_calls);
     $('generated-at').textContent = report.generated_at.slice(0,19).replace('T',' ');
+    $('generated-at').dateTime=report.generated_at;
+    $('generated-at').title=report.generated_at;
     $('footer-context').textContent = ui`${state.start} — ${state.end} · API 等价估算`;
     $('page-title').textContent = state.detail && state.page === 'projects' ? ui('项目详情') : pageTitles[state.page];
     $('page-description').textContent = descriptions[state.page]; $('breadcrumb-page').textContent = pageNames[state.page];
@@ -920,8 +1027,17 @@
   document.addEventListener('click',e=>{
     const target=e.target.closest('button,[role="button"]');if(!target)return;
     if(target.dataset.page){navigate(target.dataset.page);return;}
-    if(target.dataset.deviceFilter){state.device=state.device===target.dataset.deviceFilter?'':target.dataset.deviceFilter;state.pageIndex=0;render();return;}
-    if(target.dataset.toolFilter){state.tool=state.tool===target.dataset.toolFilter?'':target.dataset.toolFilter;state.pageIndex=0;render();return;}
+    if(target.hasAttribute('data-choose-tool')){
+      applyFilter('tool',target.dataset.chooseTool);
+      [...$('tool-choices').children].find(b=>b.dataset.chooseTool===state.tool)?.focus({preventScroll:true});return;
+    }
+    if(target.dataset.removeFilter){applyFilter(target.dataset.removeFilter,'');return;}
+    if(target.id==='clear-active'){
+      for(const key of filterKeys)state[key]='';
+      selectedFamily='';applyFilter('project','');return;
+    }
+    if(target.dataset.deviceFilter){applyFilter('device',state.device===target.dataset.deviceFilter?'':target.dataset.deviceFilter);return;}
+    if(target.dataset.toolFilter){applyFilter('tool',state.tool===target.dataset.toolFilter?'':target.dataset.toolFilter);return;}
     if(target.dataset.project){drillProject(target.dataset.project);return;}
     if(target.dataset.familyFilter){selectedFamily=selectedFamily===target.dataset.familyFilter?'':target.dataset.familyFilter;renderModels();return;}
     if(target.dataset.familyJump){selectedFamily=target.dataset.familyJump;state.page='models';render();window.scrollTo({top:0});return;}
@@ -946,20 +1062,26 @@
   $('edit-date-range').addEventListener('click',()=>dateEditing?closeDateEditor(true):openDateEditor());
   $('close-date-range').addEventListener('click',()=>closeDateEditor(true));
   $('close-global-filters').addEventListener('click',()=>{$('global-filter-menu').open=false;$('global-filter-menu').querySelector('summary').focus();});
-  $('global-filter-menu').addEventListener('toggle',()=>{if($('global-filter-menu').open)closeDateEditor();});
+  $('global-filter-menu').addEventListener('toggle',()=>{
+    if($('global-filter-menu').open){closeDateEditor();updateLists();}
+    else clearQueries();
+  });
   document.addEventListener('pointerdown',e=>{if(e.target.closest('#locale-switch'))return;if(!$('global-filter-menu').contains(e.target))$('global-filter-menu').open=false;if(dateEditing&&!$('custom-dates').contains(e.target)&&!$('edit-date-range').contains(e.target)&&e.target!==$('scope'))closeDateEditor();});
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&(dateEditing||$('global-filter-menu').open)){e.preventDefault();e.stopImmediatePropagation();if(dateEditing)closeDateEditor(true);else{$('global-filter-menu').open=false;$('global-filter-menu').querySelector('summary').focus();}}},true);
   $('scope').addEventListener('change',()=>{const choice=$('scope').value;if(scopes[choice]){closeDateEditor();state.scope=choice;[state.start,state.end]=scopes[choice];state.pageIndex=0;render();}else openDateEditor();});
-  if($('device'))$('device').addEventListener('change',()=>{state.device=$('device').value;state.pageIndex=0;render();});
-  if($('agent-tool'))$('agent-tool').addEventListener('change',()=>{state.tool=$('agent-tool').value;state.pageIndex=0;render();});
-  ['project','model'].forEach(key=>$(key).addEventListener('change',()=>{state[key]=$(key).value;if(key==='project'){state.detail=false;state.returnProject='';}state.pageIndex=0;render();}));
+  for(const key of filterKeys){
+    const select=$(key==='tool'?'agent-tool':key);
+    select.addEventListener('change',()=>applyFilter(key,select.value));
+  }
+
+
   $('global-filters').addEventListener('submit',e=>{
     e.preventDefault();const start=$('start').value,end=$('end').value;
     if(!start||!end||start>end){dateError='开始日期不能晚于结束日期';$('date-error').textContent=ui(dateError);return;}
     if(dayCount(start,end)>36600){dateError='请选择 100 年以内的日期范围';$('date-error').textContent=ui(dateError);return;}
     dateError='';dateEditing=false;state.start=start;state.end=end;state.scope='custom';state.pageIndex=0;render();$('edit-date-range').focus();
   });
-  $('reset-filters').addEventListener('click',()=>{closeDateEditor();$('global-filter-menu').open=false;state.start=report.start;state.end=report.end;state.scope=Object.keys(scopes).find(k=>scopes[k][0]===state.start&&scopes[k][1]===state.end)||'custom';state.device='';state.tool='';state.project='';state.model='';selectedFamily='';state.detail=false;state.returnProject='';state.search='';state.pageIndex=0;dateError='';render();$('global-filter-menu').querySelector('summary').focus();});
+  $('reset-filters').addEventListener('click',()=>{clearQueries();$('filter-notice').hidden=true;closeDateEditor();$('global-filter-menu').open=false;state.start=report.start;state.end=report.end;state.scope=Object.keys(scopes).find(k=>scopes[k][0]===state.start&&scopes[k][1]===state.end)||'custom';state.device='';state.tool='';state.project='';state.model='';selectedFamily='';state.detail=false;state.returnProject='';state.search='';state.pageIndex=0;dateError='';render();$('global-filter-menu').querySelector('summary').focus();});
   if ($('trigger-cloud-sync')) {
     $('trigger-cloud-sync').addEventListener('click', async () => {
       if (cloudSyncPending) return;
@@ -1021,11 +1143,15 @@
     projectDetail:drillProject,
     toolInfo,
     registerGraph:graph=>{
+      agentFacets=facets(graph.nodes||[]);
       for(const [id,values,labelFn] of [['agent-tool',(graph.nodes||[]).map(n=>n.agent_tool||'codex'),v=>toolInfo(v).label],['project',(graph.projects||[]).map(p=>p.name),v=>v],['model',(graph.nodes||[]).map(n=>n.model),v=>v]]) {
         const select=$(id); if(!select) continue;
         const existing=new Set([...select.options].map(o=>o.value));
         for(const value of [...new Set(values)].sort())if(value&&!existing.has(value)){const option=document.createElement('option');option.value=value;option.textContent=labelFn(value);select.append(option);}
       }
+      const toolCount=$('agent-tool').options.length;
+      if($('tool-choices').childElementCount!==toolCount)showFilters();
+      else if($('global-filter-menu').open)updateLists();
     }
   };
   window.addEventListener('focus',()=>render());

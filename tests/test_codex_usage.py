@@ -104,6 +104,51 @@ class UsageTests(unittest.TestCase):
             token_event("2026-08-05T02:04:00Z", third_total),
         ]
 
+    def test_rotated_thread_counts_only_new_tokens_and_survives_rescan(self):
+        records = self.records()
+        write_rollout(self.rollout, records[:3])
+        segment = self.rollout.with_name("rollout-2026-08-06T10-00-00-test_next.jsonl")
+        records[0]["payload"]["history_base"] = {"thread_id": "test"}
+        records[4]["timestamp"] = "2026-08-06T02:02:00Z"
+        write_rollout(segment, [*records[:2], records[4], records[4]])
+        with contextlib.closing(codex_usage.connect_db(self.db_path)) as conn:
+            tz = ZoneInfo("UTC")
+            codex_usage.scan_usage(conn, self.codex_home, tz, quiet=True)
+            events = codex_usage.query_events(conn, date(2026, 8, 6), date(2026, 8, 6))
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0]["total_tokens"], 1700)
+            self.assertEqual(events[0]["cached_input_tokens"], 500)
+            self.assertEqual(events[0]["output_tokens"], 200)
+            self.assertEqual(codex_usage.scan_usage(conn, self.codex_home, tz, quiet=True).events, 0)
+            records[7]["timestamp"] = "2026-08-06T02:04:00Z"
+            with segment.open("a") as out:
+                out.write(json.dumps(records[7]) + "\n")
+            codex_usage.scan_usage(conn, self.codex_home, tz, quiet=True)
+            self.assertEqual(conn.execute("SELECT sum(total_tokens) FROM usage_events").fetchone()[0], 3350)
+
+    def test_rotation_skips_repeated_boundary_and_counts_reset(self):
+        records = self.records()
+        write_rollout(self.rollout, records[:5])
+        segment = self.rollout.with_name("rollout-2026-08-05T11-00-00-test_next.jsonl")
+        reset = token_event("2026-08-05T02:05:00Z", {"total_tokens": 70})
+        write_rollout(segment, [*records[:2], records[6], reset])
+        with contextlib.closing(codex_usage.connect_db(self.db_path)) as conn:
+            codex_usage.scan_usage(conn, self.codex_home, ZoneInfo("UTC"), quiet=True)
+            self.assertEqual(tuple(conn.execute("SELECT count(*), sum(total_tokens) FROM usage_events").fetchone()),
+                             (3, 2870))
+
+    def test_missing_predecessor_uses_last_request_only_for_same_thread_history(self):
+        for base, expected in (("test", 45), ("unrelated", 1000045)):
+            with self.subTest(base=base), contextlib.closing(codex_usage.connect_db(self.db_path)) as conn:
+                records = self.records()[:2]
+                records[0]["payload"]["history_base"] = {"thread_id": base}
+                records.append(token_event("2026-08-05T02:01:00Z", {"total_tokens": 1000045},
+                                           {"total_tokens": 45}))
+                conn.execute("DELETE FROM files")
+                write_rollout(self.rollout, records)
+                codex_usage.scan_usage(conn, self.codex_home, ZoneInfo("UTC"), quiet=True)
+                self.assertEqual(conn.execute("SELECT total_tokens FROM usage_events").fetchone()[0], expected)
+
     def test_duplicate_snapshots_are_not_calls(self):
         write_rollout(self.rollout, self.records())
         conn = codex_usage.connect_db(self.db_path)
@@ -385,15 +430,33 @@ class UsageTests(unittest.TestCase):
         self.assertIn('id="chartTooltip"', document)
         self.assertIn('id="day-dialog"', document)
         self.assertIn('id="page-models"', document)
+        self.assertIn('id="page-video"', document)
+        self.assertIn('id="video-form"', document)
+        self.assertIn('/api/video/resolve', document)
+        self.assertIn('/api/video/relay', document)
+        self.assertIn('/api/video/download', document)
+        self.assertIn('id="video-qualities"', document)
+        self.assertIn('id="video-codecs"', document)
+        self.assertIn('id="video-player"', document)
+        self.assertIn('/api/video/folder', document)
+        self.assertNotIn('id="video-source"', document)
+        self.assertIn('id="video-provider"', document)
+        self.assertIn('id="video-provider-notice"', document)
+        self.assertIn('id="video-playback-note"', document)
+        self.assertNotIn('id="video-find-copy"', document)
+        self.assertIn('4czjS9h4Fpg', document)
+        self.assertIn('id="video-audio-url"', document)
+        self.assertIn('id="video-download"', document)
+        self.assertIn('id="video-relaytest"', document)
         self.assertIn('id="page-methods"', document)
         self.assertEqual(document.count('id="app-sidebar"'), 1)
-        self.assertEqual(document.count('class="nav-label"'), 9)  # Seven pages, locale control, and repository link.
+        self.assertEqual(document.count('class="nav-label"'), 10)  # Eight pages, locale control, and repository link.
         self.assertIn('id="locale-switch"', document)
         metadata = json.loads(re.search(r'<script id="app-release-data" type="application/json">(.*?)</script>', document).group(1))
         self.assertEqual(metadata["current_version"], f"v{VERSION}")
         self.assertEqual(metadata["repository_url"], "https://github.com/kjwlegend/agent-office")
         sidebar = re.search(r'<aside class="sidebar" id="app-sidebar".*?</aside>', document, re.DOTALL).group(0)
-        for page in ("overview", "subscriptions", "agents", "projects", "models", "explore", "methods"):
+        for page in ("overview", "subscriptions", "agents", "projects", "models", "explore", "video", "methods"):
             self.assertEqual(sidebar.count(f'data-page="{page}"'), 1)
         self.assertIn("window.WorkspaceSidebar", document)
         self.assertIn("--workspace-rail-width:64px", document)

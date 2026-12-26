@@ -42,7 +42,7 @@ const money=v=>'$'+Number(v).toLocaleString('en-US',{minimumFractionDigits:2,max
       await resetFilters();
     });
     await test('English navigation, all pages, methodology and dimension labels are localized',async()=>{
-      const titles={overview:'Usage overview',agents:'Agent workspace',projects:'Project spend',models:'Model usage',explore:'Explore',methods:'Data & methodology'};
+      const titles={overview:'Usage overview',subscriptions:'Subscriptions & multi-device sync',video:'Video resolver',agents:'Agent workspace',projects:'Project spend',models:'Model usage',explore:'Explore',methods:'Data & methodology'};
       for(const [key,title]of Object.entries(titles)){await go(key);assert(await page.locator('#page-'+key).isVisible());assert.equal(await page.locator('#page-title').textContent(),title);}
       assert((await page.locator('.methods-content').textContent()).includes('Cache hit rate = cached input tokens / input tokens'));
       await go('explore');assert.equal(await page.locator('#dimension option[value="hour"]').textContent(),'Hour');assert.equal(await page.locator('#metric option[value="calls"]').textContent(),'Model continuations');
@@ -85,10 +85,10 @@ const money=v=>'$'+Number(v).toLocaleString('en-US',{minimumFractionDigits:2,max
       await language();assert.equal(await page.locator('#agent-pause').textContent(),'继续更新');await language();assert.equal(await page.locator('#agent-pause').getAttribute('aria-pressed'),'true');
       await page.screenshot({path:path.join(artifacts,'codex-office-english-agents.png'),fullPage:true,animations:'disabled'});
     });
-    await test('Six pages and the language control fit desktop and narrow screens in both languages',async()=>{
+    await test('Eight pages and the language control fit desktop and narrow screens in both languages',async()=>{
       for(const width of [320,390,768,1440])for(const lang of ['en','zh-CN']){
         await page.setViewportSize({width,height:1000});if(await page.locator('html').getAttribute('lang')!==lang)await language();
-        for(const key of ['overview','agents','projects','models','explore','methods']){
+        for(const key of ['overview','subscriptions','agents','projects','models','explore','video','methods']){
           await go(key);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,`${key} overflows at ${width} in ${lang}`);
           if(lang==='en')assert(!/\p{Script=Han}/u.test(await page.locator('#workspace-mode').textContent()),'The shared live/snapshot status must update on every page');
           const b=await page.locator('#locale-switch').boundingBox();assert(b.x>=0&&b.x+b.width<=width,'Language control must remain reachable');

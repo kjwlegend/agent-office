@@ -7,6 +7,7 @@ const fixture = JSON.parse(execFileSync('python3', ['-m', 'tests.render_docs_fix
   cwd: root, maxBuffer: 32e6, env: {...process.env, PYTHONDONTWRITEBYTECODE: '1'}
 }));
 const currentVersion=JSON.parse(fixture.html.match(/<script id="app-release-data" type="application\/json">(.*?)<\/script>/)[1]).current_version;
+const nextVersion = currentVersion.replace(/\d+$/, patch => String(Number(patch) + 1));
 let result = {status: 'no_release'}, responseCode = 200, releaseRequests = 0, hold = false, held;
 const errors = [], external = [], passed = [];
 const server = http.createServer((req, res) => {
@@ -46,19 +47,29 @@ const server = http.createServer((req, res) => {
     passed.push('Repository link and local version are available without network checks');
 
     hold = true;
+    const received = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Error('No release request reached the fixture')), 6000);
+      server.on('request', function check(req) {
+        if (!req.url.startsWith('/api/release')) return;
+        clearTimeout(timer);
+        server.off('request', check);
+        resolve();
+      });
+    });
     await page.locator('#release-toggle').click();
     await waitStatus('loading');
+    await received;
     assert(await page.getByRole('button', {name: 'Checking…', exact: true}).isDisabled());
     await page.waitForFunction(() => document.getElementById('release-toggle').getAttribute('aria-expanded') === 'true');
     assert.equal(releaseRequests, 1);
     hold = false;
-    held.end(JSON.stringify({status: 'update_available', latest_version: 'v0.4.0', release_url: repository + '/releases/tag/v0.4.0', checked_at: new Date().toISOString()}));
+    held.end(JSON.stringify({status: 'update_available', latest_version: nextVersion, release_url: repository + '/releases/tag/'+nextVersion, checked_at: new Date().toISOString()}));
     await waitStatus('update_available');
     assert.equal(await page.locator('#release-status').textContent(), 'A new version is available');
     assert.equal(await page.locator('#release-current').textContent(), currentVersion);
-    assert.equal(await page.locator('#release-latest').textContent(), 'v0.4.0');
+    assert.equal(await page.locator('#release-latest').textContent(), nextVersion);
     assert(await page.locator('.release-update-dot').isVisible());
-    assert.equal(await page.locator('#release-link').getAttribute('href'), repository + '/releases/tag/v0.4.0');
+    assert.equal(await page.locator('#release-link').getAttribute('href'), repository + '/releases/tag/'+nextVersion);
     passed.push('Opening the version panel checks once and shows loading and an update');
 
     for (const [value, message, latest] of [
@@ -104,7 +115,7 @@ const server = http.createServer((req, res) => {
       await page.setViewportSize({width, height: 1000});
       for (const locale of ['en', 'zh-CN']) {
         await page.evaluate(locale => window.CodexI18n.setLocale(locale), locale);
-        for (const name of ['overview', 'agents', 'projects', 'models', 'explore', 'methods']) {
+        for (const name of ['overview', 'subscriptions', 'agents', 'projects', 'models', 'explore', 'video', 'methods']) {
           await page.locator('#app-sidebar [data-page="' + name + '"]').click();
           for (const id of ['repository-link', 'release-toggle', 'locale-switch']) {
             const bounds = await page.locator('#' + id).boundingBox();
@@ -125,7 +136,7 @@ const server = http.createServer((req, res) => {
         }
       }
     }
-    passed.push('Repository, version and all six pages fit 320–1440px in both languages');
+    passed.push('Repository, version and all eight pages fit 320–1440px in both languages');
 
     directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-office-release-'));
     const file = path.join(directory, 'report.html'); fs.writeFileSync(file, fixture.html);

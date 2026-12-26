@@ -32,6 +32,24 @@ try{
   await page.reload();assert.equal(await page.locator('#custom-dates').isVisible(),false);assert.equal(await page.locator('#filter-count').textContent(),'2');
   await page.locator('#scope').selectOption('custom');assert(await page.locator('#custom-dates').isVisible());await page.keyboard.press('Escape');assert.equal(await page.locator('#custom-dates').isVisible(),false);
   await page.locator('#global-filter-menu>summary').click();await page.locator('#reset-filters').click();assert.equal(await page.locator('#filter-count').textContent(),'0');
+  assert.equal(await page.locator('#generated-at').getAttribute('datetime'),report.generated_at);
+  await page.goto(url+'#page=agents&range=7d&tool=codex&project=Orbit+Notes&lang=en');
+  assert.equal(await page.locator('#project').inputValue(),'');
+  assert(await page.locator('#filter-notice').isVisible());
+  assert(await page.locator('#agent-observed-at').isVisible());
+  await page.getByRole('button',{name:'Antigravity',exact:true}).first().click();
+  await page.locator('#global-filter-menu>summary').click();
+  await page.locator('#find-project').fill('orbit');
+  await page.locator('#find-project').press('Enter');
+  assert.equal(await page.locator('#project').inputValue(),'Orbit Notes');
+  await page.keyboard.press('Escape');
+  await page.locator('[data-choose-tool="gemini_cli"]').click();
+  assert.equal(await page.locator('#project').inputValue(),'Orbit Notes');
+  await page.locator('[data-remove-filter="tool"]').click();
+  assert.equal(await page.locator('#filter-count').textContent(),'1');
+  await page.getByRole('button',{name:'Clear filters',exact:true}).click();
+  assert.equal(await page.locator('#scope').inputValue(),'7d');
+  assert.equal(await page.locator('#filter-summary').isVisible(),false);
   for(const width of [320,390,850,1440]){
    await page.setViewportSize({width,height:1000});
    for(const locale of ['en','zh-CN']){

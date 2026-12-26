@@ -53,7 +53,7 @@ Alongside Pixel Studio, the workspace continues to ship upgraded **3D Office**, 
 
 ![Agent Office usage overview with fictional multi-tool data](docs/images/overview.en.png)
 
-Refined through three full layout and aesthetic iterations, all six pages (Overview, Agent canvas, Projects, Models, Explore, Data & methodology) share a cohesive modern studio design, semantic provider colors, and synchronized date, tool, project, and model filters:
+Usage reports share date, tool, project, and model filters. The video resolver runs independently.
 
 | Page | What it helps you do |
 | --- | --- |
@@ -63,9 +63,56 @@ Refined through three full layout and aesthetic iterations, all six pages (Overv
 | **Projects & details** | Review active project summaries, multi-tool pill badges, and sparklines, then drill down into per-project daily trends and model mix. |
 | **Models** | Inspect **10 model families (GPT / Claude / Gemini / Grok / Step / DeepSeek / GLM / Kimi / Qwen / MiniMax)** via an interactive breakdown bar and family filter pills, plus per-model cards and main vs. subagent shares. |
 | **Explore** | Start from 9 presets including **Tool comparison**, **Model family**, and **Device comparison**, or combine **20 dimensions** (device, agent tool, model family, provider, reasoning effort, weekday × hour heatmap, and more) across charts and tables. |
+| **Video resolver** | Resolve media URLs, select an available resolution and save locally. Merge separate audio and video when available. |
 | **Data & methodology** | Check connection status and default local paths for all 12 agent tools, pricing coverage, unpriced models, and exact calculation formulas. |
 
 *All preview screenshots use fictional projects (Coffee Shop / Orbit Notes), invented agents, and synthetic usage data.*
+
+## What's New in v0.5.13
+
+- [Video resolver](http://127.0.0.1:8766/codex-usage-report.html#page=video) keeps the player visible beside the controls. Compare H.264 and H.265 file sizes for the selected resolution when available. The app selects the server automatically.
+- Choose a folder on your first save. The workbench remembers it locally and lets you change it for subsequent downloads. Saved MP4s load directly in the player.
+
+## What's New in v0.5.12
+
+- Switch tools directly, search projects and models, and remove individual filter chips. Usage and Agent observations have separate timestamps.
+
+## What's New in v0.5.11
+
+- The [video resolver](http://127.0.0.1:8766/codex-usage-report.html#page=video) now distinguishes Douyin's platform download setting from the public player's streams. When the platform download is disabled, you can inspect and preview available public renditions. The platform download variant is omitted.
+- The workbench checks Douyin directly without sending the post to a third-party resolver. Only save media you have permission to use. See the [guide](docs/usage.en.md#video-resolver-and-downloads).
+
+## What's New in v0.5.10
+
+- The [video resolver](http://127.0.0.1:8766/codex-usage-report.html#page=video) now offers optional 480p, 720p and 1080p requests for eligible public YouTube videos without direct media URLs. Only clicking the download button sends the canonical video link to [Yoink](https://yoink.tools/). No sign-in is needed for this option.
+- The workbench verifies the MP4, measures the resolution and decodes the file before saving. It discards mismatched files and shows their actual resolution. Preview the saved file or copy a local playback URL. The third-party option does not expose a YouTube CDN URL. See the [download guide](docs/usage.en.md#video-resolver-and-downloads).
+
+## What's New in v0.5.9
+
+- The [video resolver](http://127.0.0.1:8766/codex-usage-report.html#page=video) accepts YouTube watch links, short links, Shorts and embeds. It distinguishes visitor verification and public metadata from usable media URLs.
+- That version offered an openly licensed copy search. The option was removed from the page in v0.5.10.
+
+## What's New in v0.5.8
+
+- The [video resolver](http://127.0.0.1:8766/codex-usage-report.html#page=video) lists source-provided resolutions, codecs, sizes and media URLs. Select a rendition to preview it or download it to `~/Downloads/Codex Office/`. The local player no longer embeds platform frames.
+- The workbench checks media headers and validates downloaded files with ffprobe. FFmpeg can merge separate video and audio tracks. See the [setup guide](docs/usage.en.md#video-resolver-and-downloads) for optional browser dependencies and limitations.
+
+## What's New in v0.5.7
+
+- The [video resolver](http://127.0.0.1:8766/codex-usage-report.html#page=video) embeds official players for Douyin, Bilibili, YouTube and TikTok. Select **Prefer platform player** to skip direct tests. Sign-in and authorization stay on the platform.
+- The loopback relay creates temporary streams for resolved media and a fixed public test clip. Selected WeChat Channels and RedNote share links can display a locally generated QR code for mobile viewing.
+
+## What's New in v0.5.6
+
+- Added the [local video resolver](http://127.0.0.1:8766/codex-usage-report.html#page=video). Select a source, copy a URL, check redirects or play the bundled test clip. Some platforms only return a preview or require sign-in.
+
+## What's New in v0.5.5
+
+- Fixed double counting when a Codex thread continues in a new log. The next full scan recalculates local token totals and API cost estimates.
+
+## What's New in v0.5.4
+
+- **Fixed `Failed to fetch` on Detached Background Workbench Daemons:** when the local workbench server outlived its launching PTY/pipe, `BaseHTTPRequestHandler.send_response()` wrote access logs to a dead `stderr` before emitting `202` (`POST /api/cloud-sync`, `POST /api/usage-refresh`) or `403 / 404` responses, raising `OSError (EIO / EPIPE)` and dropping the socket with zero bytes (`Failed to fetch` in browsers). Access/error logging now guards against `OSError`, silences `202` async accepts, and drains small POST bodies before early `403/404` replies.
 
 ## What's New in v0.5.3
 
